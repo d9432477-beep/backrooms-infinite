@@ -1,0 +1,109 @@
+
+import aiosqlite
+import os
+
+DB_PATH = "backrooms.db"
+
+
+async def init_db():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS rooms (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT UNIQUE NOT NULL,
+                owner_id INTEGER NOT NULL,
+                world_level TEXT DEFAULT 'Level 0',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS players (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_code TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                username TEXT,
+                character TEXT,
+                FOREIGN KEY(room_code) REFERENCES rooms(code)
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_code TEXT NOT NULL,
+                user_id INTEGER,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS world_memory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_code TEXT NOT NULL,
+                memory TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        await db.commit()
+
+
+async def save_message(room_code, user_id, role, content):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO history
+            (room_code, user_id, role, content)
+            VALUES (?, ?, ?, ?)
+            """,
+            (room_code, user_id, role, content)
+        )
+        await db.commit()
+
+
+async def get_history(room_code, limit=20):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            SELECT role, content FROM history
+            WHERE room_code = ?
+            ORDER BY id DESC LIMIT ?
+            """,
+            (room_code, limit)
+        )
+        rows = await cursor.fetchall()
+
+    return [
+        {"role": role, "content": content}
+        for role, content in reversed(rows)
+    ]
+
+
+async def save_memory(room_code, memory):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO world_memory (room_code, memory)
+            VALUES (?, ?)
+            """,
+            (room_code, memory)
+        )
+        await db.commit()
+
+
+async def get_memories(room_code, limit=30):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            SELECT memory FROM world_memory
+            WHERE room_code = ?
+            ORDER BY id DESC LIMIT ?
+            """,
+            (room_code, limit)
+        )
+        rows = await cursor.fetchall()
+
+    return [row[0] for row in reversed(rows)]
