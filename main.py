@@ -29,6 +29,7 @@ MODEL_NAME = "openai/gpt-oss-120b"
 
 bot = None
 ai = None
+
 dp = Dispatcher()
 
 rooms = {}
@@ -62,23 +63,22 @@ SYSTEM_PROMPT = """
 10. Не заставляй игроков следовать заранее заданному сюжету.
 11. Реагируй на действия каждого игрока.
 12. Не меняй роли персонажей.
-13. ОТВЕТЫ ДОЛЖНЫ БЫТЬ КОРОТКИМИ.
-14. Обычно пиши 2–4 предложения.
-15. Максимум 6 предложений в одном ответе.
-16. Не используй длинные вступления и повторения.
-17. Описывай только важные события и реакцию мира.
-18. Не превращай каждый ответ в огромный рассказ.
-19. Подробные описания давай только по просьбе игрока.
+13. Не перемещай персонажей без решения игроков.
+14. Не придумывай за игроков диалоги и действия.
 
 СТИЛЬ:
 Атмосферный хоррор, исследование, загадки,
-необычные локации, подробные описания окружения.
+необычные локации, опасные существа и тайны.
 
-ВАЖНО:
-Описывай последствия действий игроков,
-но никогда не продолжай действие за них.
-Не перемещай персонажей без решения игроков.
-Не придумывай за них диалоги.
+ДЛИНА ОТВЕТОВ:
+1. Обычно 2–4 предложения.
+2. Максимум 6 предложений.
+3. Не пиши огромные рассказы.
+4. Не повторяй уже описанные события.
+5. Не пересказывай действия игроков.
+6. Диалоги NPC должны быть короткими.
+7. Подробности давай только по просьбе игрока.
+8. Каждый ответ должен продвигать ситуацию.
 """
 
 # =====================================
@@ -111,6 +111,7 @@ async def send_to_players(room, text):
 def generate_room_code():
     while True:
         code = secrets.token_hex(4).upper()
+
         if code not in rooms:
             return code
 
@@ -196,7 +197,7 @@ async def create(message: Message):
 
 
 # =====================================
-# ROOM CODE
+# ROOM
 # =====================================
 
 @dp.message(Command("room"))
@@ -222,7 +223,7 @@ async def room_command(message: Message):
 
 
 # =====================================
-# JOIN ROOM
+# JOIN
 # =====================================
 
 @dp.message(Command("join"))
@@ -254,8 +255,7 @@ async def join(message: Message):
     if not room:
         await message.answer(
             "❌ Комната не найдена.\n"
-            "Проверь код и попроси друга создать комнату заново, "
-            "если сервер перезапускался."
+            "Проверь код. Возможно, сервер перезапускался."
         )
         return
 
@@ -269,7 +269,7 @@ async def join(message: Message):
         await message.answer("❌ Комната уже заполнена.")
         return
 
-    # Второй игрок всегда получает СУКУНУ
+    # Второй игрок всегда получает Сукуну
     room["players"][user_id] = "Сукуна"
     room["inventory"][user_id] = []
     room["status"][user_id] = "В полном порядке"
@@ -431,6 +431,7 @@ async def game_chat(message: Message):
     user_id = message.from_user.id
     character = room["players"][user_id]
 
+    # Сохраняем сообщение игрока в историю
     room["history"].append({
         "role": "user",
         "content": (
@@ -438,6 +439,12 @@ async def game_chat(message: Message):
             f"{message.text}"
         )
     })
+
+    # ПЕРЕСЫЛАЕМ СООБЩЕНИЕ ОБОИМ ИГРОКАМ
+    await send_to_players(
+        room,
+        f"💬 {character}:\n{message.text}"
+    )
 
     try:
         messages = [
@@ -451,7 +458,7 @@ async def game_chat(message: Message):
             model=MODEL_NAME,
             messages=messages,
             temperature=0.8,
-            max_tokens=1200
+            max_tokens=700
         )
 
         answer = response.choices[0].message.content
@@ -464,7 +471,11 @@ async def game_chat(message: Message):
             "content": answer
         })
 
-        await send_to_players(room, answer)
+        # ОТПРАВЛЯЕМ ОТВЕТ GAME MASTER ОБОИМ
+        await send_to_players(
+            room,
+            f"👁 GAME MASTER:\n\n{answer}"
+        )
 
     except Exception:
         logger.exception("Ошибка Groq AI")
