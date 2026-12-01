@@ -3,7 +3,7 @@ import os
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from aiogram import Bot, Dispatcher
 from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, Update
@@ -16,9 +16,9 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 WEBHOOK_URL = os.getenv("WEBHOOK_URL")
 
-bot = Bot(token=BOT_TOKEN)
+bot = None
+ai = None
 dp = Dispatcher()
-ai = AsyncGroq(api_key=GROQ_API_KEY)
 
 SYSTEM_PROMPT = """
 Ты — Game Master игры BACKROOMS: INFINITE.
@@ -38,20 +38,24 @@ SYSTEM_PROMPT = """
 async def start(message: Message):
     await message.answer(
         "👁 BACKROOMS: INFINITE\n\n"
-        "Добро пожаловать в бесконечные закулисья.\n\n"
-        "Создайте свою игровую комнату командой /create"
+        "Добро пожаловать в бесконечные закулисья!\n\n"
+        "Скоро здесь начнётся ваше приключение.\n"
+        "Команда /create — создать комнату."
     )
 
 @dp.message(Command("create"))
 async def create(message: Message):
     await message.answer(
-        "🎮 Создание комнаты\n"
-        "Система мультиплеера скоро будет подключена."
+        "🎮 Система игровых комнат готовится к запуску."
     )
 
 @dp.message()
 async def chat(message: Message):
     if not message.text:
+        return
+
+    if ai is None:
+        await message.answer("ИИ пока не готов.")
         return
 
     try:
@@ -66,7 +70,9 @@ async def chat(message: Message):
         )
 
         answer = response.choices[0].message.content
-        await message.answer(answer or "ИИ не смог сформировать ответ.")
+        await message.answer(
+            answer or "ИИ не смог сформировать ответ."
+        )
 
     except Exception:
         logger.exception("AI error")
@@ -74,11 +80,30 @@ async def chat(message: Message):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await bot.set_webhook(f"{WEBHOOK_URL}/webhook")
-    logger.info("BACKROOMS INFINITE webhook configured")
-    yield
-    await bot.delete_webhook()
-    await bot.session.close()
+    global bot, ai
+
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN отсутствует в Environment")
+
+    if not GROQ_API_KEY:
+        raise RuntimeError("GROQ_API_KEY отсутствует в Environment")
+
+    if not WEBHOOK_URL:
+        raise RuntimeError("WEBHOOK_URL отсутствует в Environment")
+
+    bot = Bot(token=BOT_TOKEN)
+    ai = AsyncGroq(api_key=GROQ_API_KEY)
+
+    try:
+        await bot.set_webhook(
+            f"{WEBHOOK_URL.rstrip('/')}/webhook"
+        )
+        logger.info("BACKROOMS INFINITE webhook configured")
+        yield
+    finally:
+        await bot.delete_webhook()
+        await bot.session.close()
+        await ai.close()
 
 app = FastAPI(lifespan=lifespan)
 
@@ -88,7 +113,11 @@ async def home():
 
 @app.post("/webhook")
 async def webhook(request: Request):
+    if bot is None:
+        raise HTTPException(status_code=503, detail="Bot not ready")
+
     data = await request.json()
     update = Update.model_validate(data, context={"bot": bot})
     await dp.feed_update(bot, update)
+
     return {"ok": True}
