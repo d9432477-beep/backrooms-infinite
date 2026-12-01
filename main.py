@@ -1,7 +1,6 @@
 
 import os
 import logging
-import json
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, HTTPException
@@ -10,7 +9,15 @@ from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, Update
 from groq import AsyncGroq
 
-logging.basicConfig(level=logging.INFO)
+# =========================
+# CONFIG
+# =========================
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+)
+
 logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -21,47 +28,96 @@ bot = None
 ai = None
 dp = Dispatcher()
 
-# Временное хранилище игровых комнат
+# Временное хранилище комнат
 rooms = {}
 player_rooms = {}
+
+# =========================
+# GAME RULES
+# =========================
 
 SYSTEM_PROMPT = """
 Ты — Game Master игры BACKROOMS: INFINITE.
 
 МИР:
-Бесконечные уровни Backrooms, секретные зоны,
-подуровни, существа, организации и аномалии.
+Бесконечные уровни Backrooms, подуровни,
+секретные зоны, существа, организации и аномалии.
 
 ИГРОКИ:
 Сатору Годжо и Рёмен Сукуна.
 
 СТРОГИЕ ПРАВИЛА:
 1. Игроки полностью управляют своими персонажами.
-2. Никогда не описывай действия, мысли и реплики игроков.
+2. Никогда не описывай действия, мысли, чувства,
+   эмоции или реплики персонажей игроков.
 3. Годжо и Сукуна — абсолютные сильнейшие.
-4. Никто не может быть равным или сильнее их.
+4. Ни одно существо не может быть равным или сильнее их.
 5. Не отключай и не ограничивай их способности.
 6. Управляй только миром, NPC, существами и событиями.
-7. Учитывай предыдущие события разговора.
+7. Учитывай предыдущие события.
 8. Не решай за игроков, что они делают дальше.
-9. Оставляй возможность свободного выбора.
+9. Оставляй игрокам полную свободу выбора.
+10. Не управляй Сукуной или Годжо вместо игроков.
+11. Реакции мира должны соответствовать действиям игроков.
+12. Не заставляй игроков следовать заранее заданному сюжету.
+
+СТИЛЬ:
+Атмосферный хоррор, исследование, загадки,
+опасные локации и подробное описание окружения.
 """
 
-def get_room(message):
+# =========================
+# HELPERS
+# =========================
+
+def get_room(message: Message):
+    if not message.from_user:
+        return None
+
     room_id = player_rooms.get(message.from_user.id)
+
     if not room_id:
         return None
+
     return rooms.get(room_id)
+
+
+async def notify_players(room, text, exclude=None):
+    for player_id in list(room["players"]):
+        if player_id == exclude:
+            continue
+
+        try:
+            await bot.send_message(player_id, text)
+        except Exception:
+            logger.exception(
+                "Не удалось отправить сообщение игроку %s",
+                player_id
+            )
+
+
+# =========================
+# START
+# =========================
 
 @dp.message(CommandStart())
 async def start(message: Message):
     await message.answer(
         "👁 BACKROOMS: INFINITE\n\n"
         "Добро пожаловать в бесконечные закулисья!\n\n"
-        "/create — создать комнату\n"
-        "/join — присоединиться к комнате\n"
-        "/help — список команд"
+        "🎮 /create — создать комнату\n"
+        "🔥 /join КОД — присоединиться\n"
+        "📊 /status — состояние персонажа\n"
+        "🎒 /inventory — инвентарь\n"
+        "🗺 /map — карта\n"
+        "👁 /look — осмотреться\n"
+        "📖 /help — список команд"
     )
+
+
+# =========================
+# CREATE ROOM
+# =========================
 
 @dp.message(Command("create"))
 async def create(message: Message):
@@ -71,10 +127,12 @@ async def create(message: Message):
         await message.answer("Ты уже находишься в комнате.")
         return
 
-    room_id = str(message.chat.id) + "_" + str(user_id)
+    room_id = f"{message.chat.id}_{user_id}"
 
     rooms[room_id] = {
-        "players": {user_id: "Годжо"},
+        "players": {
+            user_id: "Годжо"
+        },
         "history": [],
         "inventory": {
             user_id: []
@@ -92,13 +150,20 @@ async def create(message: Message):
         "🎮 Комната создана!\n\n"
         f"Код комнаты: `{room_id}`\n"
         "Твой персонаж: Сатору Годжо\n\n"
-        "Отправь другу код и попроси его написать:\n"
-        "/join КОД"
+        "Отправь другу код комнаты.\n"
+        "Пусть он напишет:\n"
+        f"/join {room_id}",
+        parse_mode="Markdown"
     )
+
+
+# =========================
+# JOIN ROOM
+# =========================
 
 @dp.message(Command("join"))
 async def join(message: Message):
-    parts = message.text.split(maxsplit=1)
+    parts = (message.text or "").split(maxsplit=1)
 
     if len(parts) < 2:
         await message.answer("Использование: /join КОД")
@@ -107,14 +172,17 @@ async def join(message: Message):
     room_id = parts[1].strip()
     user_id = message.from_user.id
 
-    if room_id not in rooms:
-        await message.answer("Комната не найдена.")
-        return
-
-    room = rooms[room_id]
-
     if user_id in player_rooms:
         await message.answer("Ты уже находишься в комнате.")
+        return
+
+    room = rooms.get(room_id)
+
+    if not room:
+        await message.answer(
+            "Комната не найдена.\n"
+            "Возможно, она была потеряна после перезапуска сервера."
+        )
         return
 
     if len(room["players"]) >= 2:
@@ -128,20 +196,21 @@ async def join(message: Message):
     player_rooms[user_id] = room_id
 
     await message.answer(
-        "🔥 Ты присоединился к комнате!\n"
-        "Твой персонаж: Рёмен Сукуна."
+        "🔥 Ты присоединился к комнате!\n\n"
+        "Твой персонаж: Рёмен Сукуна.\n"
+        "Теперь вы можете исследовать Backrooms вместе."
     )
 
-    for player_id in room["players"]:
-        if player_id != user_id:
-            try:
-                await bot.send_message(
-                    player_id,
-                    "🔥 Сукуна присоединился! "
-                    "Теперь вы можете играть вместе."
-                )
-            except Exception:
-                logger.exception("Не удалось уведомить игрока")
+    await notify_players(
+        room,
+        "🔥 Сукуна присоединился к комнате! Игра начинается.",
+        exclude=user_id
+    )
+
+
+# =========================
+# STATUS
+# =========================
 
 @dp.message(Command("status"))
 async def status(message: Message):
@@ -162,6 +231,11 @@ async def status(message: Message):
         "⚡ Сила: Абсолютная"
     )
 
+
+# =========================
+# INVENTORY
+# =========================
+
 @dp.message(Command("inventory"))
 async def inventory(message: Message):
     room = get_room(message)
@@ -173,9 +247,14 @@ async def inventory(message: Message):
     items = room["inventory"][message.from_user.id]
 
     await message.answer(
-        "🎒 Твой инвентарь:\n\n" +
-        ("\n".join(items) if items else "Пока пусто.")
+        "🎒 Твой инвентарь:\n\n"
+        + ("\n".join(items) if items else "Пока пусто.")
     )
+
+
+# =========================
+# MAP
+# =========================
 
 @dp.message(Command("map"))
 async def map_command(message: Message):
@@ -192,6 +271,11 @@ async def map_command(message: Message):
         "Исследованные уровни будут добавляться сюда."
     )
 
+
+# =========================
+# LOOK
+# =========================
+
 @dp.message(Command("look"))
 async def look(message: Message):
     room = get_room(message)
@@ -201,23 +285,33 @@ async def look(message: Message):
         return
 
     await message.answer(
-        "👁 Осматривай окружение:\n"
-        "Напиши, что именно хочешь изучить."
+        "👁 Опиши, что именно хочешь осмотреть.\n"
+        "ИИ расскажет о выбранном объекте или месте."
     )
+
+
+# =========================
+# HELP
+# =========================
 
 @dp.message(Command("help"))
 async def help_command(message: Message):
     await message.answer(
         "📖 BACKROOMS: INFINITE\n\n"
         "/create — создать комнату\n"
-        "/join КОД — войти в комнату\n"
+        "/join КОД — присоединиться\n"
         "/status — состояние персонажа\n"
         "/inventory — инвентарь\n"
         "/map — карта\n"
         "/look — осмотреться\n"
         "/help — помощь\n\n"
-        "Все игровые действия описывай обычными сообщениями."
+        "Игровые действия описывай обычными сообщениями."
     )
+
+
+# =========================
+# AI GAME MASTER
+# =========================
 
 @dp.message()
 async def game_chat(message: Message):
@@ -236,13 +330,13 @@ async def game_chat(message: Message):
 
     if len(room["players"]) < 2:
         await message.answer(
-            "Ожидаем второго игрока. "
-            "Пусть он присоединится через /join."
+            "⏳ Ожидаем второго игрока.\n"
+            "Пусть он присоединится через /join КОД."
         )
         return
 
     if ai is None:
-        await message.answer("ИИ пока недоступен.")
+        await message.answer("⚠️ ИИ пока недоступен.")
         return
 
     user_id = message.from_user.id
@@ -255,7 +349,10 @@ async def game_chat(message: Message):
 
     try:
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT}
+            {
+                "role": "system",
+                "content": SYSTEM_PROMPT
+            }
         ] + room["history"][-30:]
 
         response = await ai.chat.completions.create(
@@ -275,13 +372,19 @@ async def game_chat(message: Message):
             "content": answer
         })
 
-        # Отправляем ответ обоим игрокам
-        for player_id in room["players"]:
-            await bot.send_message(player_id, answer)
+        await notify_players(room, answer)
 
     except Exception:
-        logger.exception("Groq error")
-        await message.answer("⚠️ Ошибка ИИ. Попробуй ещё раз.")
+        logger.exception("Ошибка Groq AI")
+
+        await message.answer(
+            "⚠️ Ошибка ИИ. Попробуй ещё раз."
+        )
+
+
+# =========================
+# WEBHOOK LIFESPAN
+# =========================
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -299,30 +402,82 @@ async def lifespan(app: FastAPI):
     bot = Bot(token=BOT_TOKEN)
     ai = AsyncGroq(api_key=GROQ_API_KEY)
 
+    webhook_address = WEBHOOK_URL.rstrip("/") + "/webhook"
+
     try:
         await bot.set_webhook(
-            WEBHOOK_URL.rstrip("/") + "/webhook"
+            url=webhook_address,
+            allowed_updates=dp.resolve_used_update_types()
         )
+
+        info = await bot.get_webhook_info()
+
+        logger.info("WEBHOOK ADDRESS: %s", webhook_address)
+        logger.info("WEBHOOK INFO: %s", info)
         logger.info("BACKROOMS INFINITE started")
+
         yield
+
     finally:
-        await bot.delete_webhook()
-        await bot.session.close()
-        await ai.close()
+        logger.info("BACKROOMS INFINITE shutting down")
+
+        if ai:
+            await ai.close()
+
+        if bot:
+            await bot.session.close()
+
+        bot = None
+        ai = None
+
+
+# =========================
+# FASTAPI
+# =========================
 
 app = FastAPI(lifespan=lifespan)
 
+
 @app.get("/")
 async def home():
-    return {"status": "BACKROOMS INFINITE online"}
+    return {
+        "status": "BACKROOMS INFINITE online"
+    }
+
+
+@app.get("/health")
+async def health():
+    return {
+        "status": "ok",
+        "bot_initialized": bot is not None,
+        "ai_initialized": ai is not None
+    }
+
 
 @app.post("/webhook")
 async def webhook(request: Request):
     if bot is None:
-        raise HTTPException(status_code=503)
+        raise HTTPException(
+            status_code=503,
+            detail="Bot is not initialized"
+        )
 
-    data = await request.json()
-    update = Update.model_validate(data, context={"bot": bot})
-    await dp.feed_update(bot, update)
+    try:
+        data = await request.json()
 
-    return {"ok": True}
+        update = Update.model_validate(
+            data,
+            context={"bot": bot}
+        )
+
+        await dp.feed_update(bot, update)
+
+        return {"ok": True}
+
+    except Exception:
+        logger.exception("Ошибка обработки Telegram webhook")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Webhook processing failed"
+        )
