@@ -25,6 +25,8 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 WEBHOOK_URL = os.getenv("WEBHOOK_URL")
 
+MODEL_NAME = "openai/gpt-oss-120b"
+
 bot = None
 ai = None
 dp = Dispatcher()
@@ -64,6 +66,12 @@ SYSTEM_PROMPT = """
 СТИЛЬ:
 Атмосферный хоррор, исследование, загадки,
 необычные локации, подробные описания окружения.
+
+ВАЖНО:
+Описывай последствия действий игроков,
+но никогда не продолжай действие за них.
+Не перемещай персонажей без решения игроков.
+Не придумывай за них диалоги.
 """
 
 # =====================================
@@ -254,7 +262,7 @@ async def join(message: Message):
         await message.answer("❌ Комната уже заполнена.")
         return
 
-    # ВАЖНО: второй игрок всегда получает СУКУНУ
+    # Второй игрок всегда получает СУКУНУ
     room["players"][user_id] = "Сукуна"
     room["inventory"][user_id] = []
     room["status"][user_id] = "В полном порядке"
@@ -433,7 +441,7 @@ async def game_chat(message: Message):
         ] + room["history"][-30:]
 
         response = await ai.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=MODEL_NAME,
             messages=messages,
             temperature=0.8,
             max_tokens=1200
