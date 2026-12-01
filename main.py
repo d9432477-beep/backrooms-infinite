@@ -1,6 +1,7 @@
 
 import os
 import logging
+import secrets
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, HTTPException
@@ -9,9 +10,9 @@ from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, Update
 from groq import AsyncGroq
 
-# =========================
+# =====================================
 # CONFIG
-# =========================
+# =====================================
 
 logging.basicConfig(
     level=logging.INFO,
@@ -28,13 +29,12 @@ bot = None
 ai = None
 dp = Dispatcher()
 
-# Временное хранилище комнат
 rooms = {}
 player_rooms = {}
 
-# =========================
-# GAME RULES
-# =========================
+# =====================================
+# GAME MASTER
+# =====================================
 
 SYSTEM_PROMPT = """
 Ты — Game Master игры BACKROOMS: INFINITE.
@@ -43,32 +43,32 @@ SYSTEM_PROMPT = """
 Бесконечные уровни Backrooms, подуровни,
 секретные зоны, существа, организации и аномалии.
 
-ИГРОКИ:
-Сатору Годжо и Рёмен Сукуна.
+ПЕРСОНАЖИ:
+Первый игрок — Сатору Годжо.
+Второй игрок — Рёмен Сукуна.
 
-СТРОГИЕ ПРАВИЛА:
-1. Игроки полностью управляют своими персонажами.
-2. Никогда не описывай действия, мысли, чувства,
-   эмоции или реплики персонажей игроков.
-3. Годжо и Сукуна — абсолютные сильнейшие.
-4. Ни одно существо не может быть равным или сильнее их.
-5. Не отключай и не ограничивай их способности.
-6. Управляй только миром, NPC, существами и событиями.
-7. Учитывай предыдущие события.
-8. Не решай за игроков, что они делают дальше.
-9. Оставляй игрокам полную свободу выбора.
-10. Не управляй Сукуной или Годжо вместо игроков.
-11. Реакции мира должны соответствовать действиям игроков.
-12. Не заставляй игроков следовать заранее заданному сюжету.
+АБСОЛЮТНЫЕ ПРАВИЛА:
+1. Годжо и Сукуна — абсолютные сильнейшие.
+2. Никто не равен им по силе и не превосходит их.
+3. Их способности нельзя отключать, ограничивать или отнимать.
+4. Игроки самостоятельно управляют своими персонажами.
+5. Никогда не описывай действия, мысли, чувства и реплики игроков.
+6. Не управляй Годжо или Сукуной вместо игроков.
+7. Управляй только миром, NPC, существами и событиями.
+8. Учитывай всю доступную историю игры.
+9. Не решай за игроков, что они делают дальше.
+10. Не заставляй игроков следовать заранее заданному сюжету.
+11. Реагируй на действия каждого игрока.
+12. Не меняй роли персонажей.
 
 СТИЛЬ:
 Атмосферный хоррор, исследование, загадки,
-опасные локации и подробное описание окружения.
+необычные локации, подробные описания окружения.
 """
 
-# =========================
+# =====================================
 # HELPERS
-# =========================
+# =====================================
 
 def get_room(message: Message):
     if not message.from_user:
@@ -82,54 +82,71 @@ def get_room(message: Message):
     return rooms.get(room_id)
 
 
-async def notify_players(room, text, exclude=None):
-    for player_id in list(room["players"]):
-        if player_id == exclude:
-            continue
-
+async def send_to_players(room, text):
+    for player_id in list(room["players"].keys()):
         try:
             await bot.send_message(player_id, text)
         except Exception:
             logger.exception(
-                "Не удалось отправить сообщение игроку %s",
+                "Ошибка отправки игроку %s",
                 player_id
             )
 
 
-# =========================
+def generate_room_code():
+    while True:
+        code = secrets.token_hex(4).upper()
+        if code not in rooms:
+            return code
+
+
+# =====================================
 # START
-# =========================
+# =====================================
 
 @dp.message(CommandStart())
 async def start(message: Message):
     await message.answer(
         "👁 BACKROOMS: INFINITE\n\n"
-        "Добро пожаловать в бесконечные закулисья!\n\n"
-        "🎮 /create — создать комнату\n"
-        "🔥 /join КОД — присоединиться\n"
-        "📊 /status — состояние персонажа\n"
-        "🎒 /inventory — инвентарь\n"
-        "🗺 /map — карта\n"
-        "👁 /look — осмотреться\n"
-        "📖 /help — список команд"
+        "Добро пожаловать в Backrooms!\n\n"
+        "/create — создать комнату\n"
+        "/room — показать код комнаты\n"
+        "/join КОД — присоединиться\n"
+        "/status — статус персонажа\n"
+        "/inventory — инвентарь\n"
+        "/map — карта\n"
+        "/look — осмотреться\n"
+        "/help — помощь"
     )
 
 
-# =========================
+# =====================================
 # CREATE ROOM
-# =========================
+# =====================================
 
 @dp.message(Command("create"))
 async def create(message: Message):
     user_id = message.from_user.id
 
     if user_id in player_rooms:
-        await message.answer("Ты уже находишься в комнате.")
-        return
+        room_id = player_rooms[user_id]
+        room = rooms.get(room_id)
 
-    room_id = f"{message.chat.id}_{user_id}"
+        if room:
+            await message.answer(
+                "У тебя уже есть комната!\n\n"
+                f"🔑 Код: {room_id}\n"
+                "👤 Твой персонаж: Годжо\n"
+                f"Другу отправь: /join {room_id}"
+            )
+            return
+
+        player_rooms.pop(user_id, None)
+
+    room_id = generate_room_code()
 
     rooms[room_id] = {
+        "owner_id": user_id,
         "players": {
             user_id: "Годжо"
         },
@@ -137,80 +154,138 @@ async def create(message: Message):
         "inventory": {
             user_id: []
         },
-        "level": "Level 0",
-        "location": "Жёлтый коридор",
         "status": {
             user_id: "В полном порядке"
-        }
+        },
+        "level": "Level 0",
+        "location": "Жёлтый коридор"
     }
 
     player_rooms[user_id] = room_id
 
+    logger.info(
+        "Создана комната %s. Владелец: %s — Годжо",
+        room_id,
+        user_id
+    )
+
     await message.answer(
-        "🎮 Комната создана!\n\n"
-        f"Код комнаты: `{room_id}`\n"
-        "Твой персонаж: Сатору Годжо\n\n"
-        "Отправь другу код комнаты.\n"
-        "Пусть он напишет:\n"
-        f"/join {room_id}",
-        parse_mode="Markdown"
+        "🎮 КОМНАТА СОЗДАНА!\n\n"
+        "👤 Твой персонаж: САТОРУ ГОДЖО\n"
+        "⚡ Статус: Абсолютный сильнейший\n\n"
+        f"🔑 КОД КОМНАТЫ:\n{room_id}\n\n"
+        "Отправь другу эту команду:\n"
+        f"/join {room_id}\n\n"
+        "Когда друг войдёт, он автоматически станет Сукуной."
     )
 
 
-# =========================
+# =====================================
+# ROOM CODE
+# =====================================
+
+@dp.message(Command("room"))
+async def room_command(message: Message):
+    user_id = message.from_user.id
+    room_id = player_rooms.get(user_id)
+
+    if not room_id or room_id not in rooms:
+        await message.answer(
+            "У тебя нет активной комнаты.\n"
+            "Создай её через /create"
+        )
+        return
+
+    room = rooms[room_id]
+
+    await message.answer(
+        "🎮 ТВОЯ КОМНАТА\n\n"
+        f"🔑 Код: {room_id}\n"
+        f"👥 Игроков: {len(room['players'])}/2\n\n"
+        f"Команда для друга:\n/join {room_id}"
+    )
+
+
+# =====================================
 # JOIN ROOM
-# =========================
+# =====================================
 
 @dp.message(Command("join"))
 async def join(message: Message):
+    if not message.from_user:
+        return
+
     parts = (message.text or "").split(maxsplit=1)
 
     if len(parts) < 2:
-        await message.answer("Использование: /join КОД")
+        await message.answer(
+            "Укажи код комнаты.\n\n"
+            "Пример:\n/join ABC12345"
+        )
         return
 
-    room_id = parts[1].strip()
+    room_id = parts[1].strip().upper()
     user_id = message.from_user.id
 
     if user_id in player_rooms:
-        await message.answer("Ты уже находишься в комнате.")
+        await message.answer(
+            "Ты уже находишься в комнате.\n"
+            "Используй /room"
+        )
         return
 
     room = rooms.get(room_id)
 
     if not room:
         await message.answer(
-            "Комната не найдена.\n"
-            "Возможно, она была потеряна после перезапуска сервера."
+            "❌ Комната не найдена.\n"
+            "Проверь код и попроси друга создать комнату заново, "
+            "если сервер перезапускался."
+        )
+        return
+
+    if user_id == room["owner_id"]:
+        await message.answer(
+            "Ты создатель комнаты и уже играешь за Годжо."
         )
         return
 
     if len(room["players"]) >= 2:
-        await message.answer("Комната уже заполнена.")
+        await message.answer("❌ Комната уже заполнена.")
         return
 
+    # ВАЖНО: второй игрок всегда получает СУКУНУ
     room["players"][user_id] = "Сукуна"
     room["inventory"][user_id] = []
     room["status"][user_id] = "В полном порядке"
 
     player_rooms[user_id] = room_id
 
+    logger.info(
+        "Игрок %s присоединился к комнате %s как Сукуна",
+        user_id,
+        room_id
+    )
+
     await message.answer(
-        "🔥 Ты присоединился к комнате!\n\n"
-        "Твой персонаж: Рёмен Сукуна.\n"
-        "Теперь вы можете исследовать Backrooms вместе."
+        "🔥 ТЫ ПРИСОЕДИНИЛСЯ К КОМНАТЕ!\n\n"
+        "👤 ТВОЙ ПЕРСОНАЖ: РЁМЕН СУКУНА\n"
+        "⚡ Статус: Абсолютный сильнейший\n\n"
+        "Теперь ты играешь за Сукуну!"
     )
 
-    await notify_players(
+    await send_to_players(
         room,
-        "🔥 Сукуна присоединился к комнате! Игра начинается.",
-        exclude=user_id
+        "🔥 ВТОРОЙ ИГРОК ПРИСОЕДИНИЛСЯ!\n\n"
+        "👤 Первый игрок: Сатору Годжо\n"
+        "👤 Второй игрок: Рёмен Сукуна\n\n"
+        "🎮 Совместная игра начинается!"
     )
 
 
-# =========================
+# =====================================
 # STATUS
-# =========================
+# =====================================
 
 @dp.message(Command("status"))
 async def status(message: Message):
@@ -224,6 +299,7 @@ async def status(message: Message):
     character = room["players"][user_id]
 
     await message.answer(
+        "📊 СТАТУС ПЕРСОНАЖА\n\n"
         f"👤 Персонаж: {character}\n"
         f"📍 Уровень: {room['level']}\n"
         f"🧭 Место: {room['location']}\n"
@@ -232,9 +308,9 @@ async def status(message: Message):
     )
 
 
-# =========================
+# =====================================
 # INVENTORY
-# =========================
+# =====================================
 
 @dp.message(Command("inventory"))
 async def inventory(message: Message):
@@ -247,14 +323,14 @@ async def inventory(message: Message):
     items = room["inventory"][message.from_user.id]
 
     await message.answer(
-        "🎒 Твой инвентарь:\n\n"
+        "🎒 ИНВЕНТАРЬ\n\n"
         + ("\n".join(items) if items else "Пока пусто.")
     )
 
 
-# =========================
+# =====================================
 # MAP
-# =========================
+# =====================================
 
 @dp.message(Command("map"))
 async def map_command(message: Message):
@@ -266,15 +342,14 @@ async def map_command(message: Message):
 
     await message.answer(
         "🗺 КАРТА BACKROOMS\n\n"
-        f"Текущий уровень: {room['level']}\n"
-        f"Местоположение: {room['location']}\n\n"
-        "Исследованные уровни будут добавляться сюда."
+        f"📍 Уровень: {room['level']}\n"
+        f"🧭 Место: {room['location']}"
     )
 
 
-# =========================
+# =====================================
 # LOOK
-# =========================
+# =====================================
 
 @dp.message(Command("look"))
 async def look(message: Message):
@@ -285,58 +360,57 @@ async def look(message: Message):
         return
 
     await message.answer(
-        "👁 Опиши, что именно хочешь осмотреть.\n"
-        "ИИ расскажет о выбранном объекте или месте."
+        "👁 Напиши обычным сообщением, "
+        "что именно хочешь осмотреть."
     )
 
 
-# =========================
+# =====================================
 # HELP
-# =========================
+# =====================================
 
 @dp.message(Command("help"))
 async def help_command(message: Message):
     await message.answer(
         "📖 BACKROOMS: INFINITE\n\n"
         "/create — создать комнату\n"
-        "/join КОД — присоединиться\n"
-        "/status — состояние персонажа\n"
+        "/room — получить код комнаты\n"
+        "/join КОД — войти в комнату\n"
+        "/status — статус персонажа\n"
         "/inventory — инвентарь\n"
         "/map — карта\n"
         "/look — осмотреться\n"
         "/help — помощь\n\n"
-        "Игровые действия описывай обычными сообщениями."
+        "Игровые действия отправляй обычными сообщениями."
     )
 
 
-# =========================
+# =====================================
 # AI GAME MASTER
-# =========================
+# =====================================
 
 @dp.message()
 async def game_chat(message: Message):
-    global ai
-
-    if not message.text:
+    if not message.text or not message.from_user:
         return
 
     room = get_room(message)
 
     if not room:
         await message.answer(
-            "Сначала создай игровую комнату: /create"
+            "Сначала создай комнату: /create"
         )
         return
 
     if len(room["players"]) < 2:
         await message.answer(
             "⏳ Ожидаем второго игрока.\n"
-            "Пусть он присоединится через /join КОД."
+            "Отправь ему код через /room"
         )
         return
 
     if ai is None:
-        await message.answer("⚠️ ИИ пока недоступен.")
+        await message.answer("ИИ пока недоступен.")
         return
 
     user_id = message.from_user.id
@@ -344,7 +418,10 @@ async def game_chat(message: Message):
 
     room["history"].append({
         "role": "user",
-        "content": f"Игрок {character}: {message.text}"
+        "content": (
+            f"Игрок {character} отправил действие: "
+            f"{message.text}"
+        )
     })
 
     try:
@@ -372,19 +449,18 @@ async def game_chat(message: Message):
             "content": answer
         })
 
-        await notify_players(room, answer)
+        await send_to_players(room, answer)
 
     except Exception:
         logger.exception("Ошибка Groq AI")
-
         await message.answer(
             "⚠️ Ошибка ИИ. Попробуй ещё раз."
         )
 
 
-# =========================
-# WEBHOOK LIFESPAN
-# =========================
+# =====================================
+# WEBHOOK
+# =====================================
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -431,18 +507,16 @@ async def lifespan(app: FastAPI):
         ai = None
 
 
-# =========================
+# =====================================
 # FASTAPI
-# =========================
+# =====================================
 
 app = FastAPI(lifespan=lifespan)
 
 
 @app.get("/")
 async def home():
-    return {
-        "status": "BACKROOMS INFINITE online"
-    }
+    return {"status": "BACKROOMS INFINITE online"}
 
 
 @app.get("/health")
@@ -475,8 +549,7 @@ async def webhook(request: Request):
         return {"ok": True}
 
     except Exception:
-        logger.exception("Ошибка обработки Telegram webhook")
-
+        logger.exception("Webhook processing error")
         raise HTTPException(
             status_code=500,
             detail="Webhook processing failed"
